@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>五子棋（本地双人）</title>
+  <style>
+    :root{
+      --bg:#f7ecd6;
+      --board:#d6a25a;
+      --line:#333;
+      --panel-bg:#fff;
+    }
+    html,body{
+      height:100%;
+      margin:0;
+      font-family: "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft Yahei", sans-serif;
+      background: linear-gradient(180deg,#fff 0%, #f3f3f3 100%);
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      padding:20px;
+      box-sizing:border-box;
+    }
+    .container{
+      max-width:900px;
+      width:100%;
+      display:flex;
+      gap:18px;
+      align-items:flex-start;
+    }
+    .board-wrap{
+      background:var(--board);
+      border-radius:8px;
+      padding:18px;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.12);
+    }
+    canvas{
+      display:block;
+      touch-action:none;
+      background: linear-gradient(180deg, rgba(255,255,255,0.06), rgba(0,0,0,0.02));
+      border-radius:4px;
+    }
+    .panel{
+      width:260px;
+      background:var(--panel-bg);
+      border-radius:8px;
+      padding:14px;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.06);
+      display:flex;
+      flex-direction:column;
+      gap:12px;
+      box-sizing:border-box;
+    }
+    .panel h2{
+      margin:0;
+      font-size:18px;
+    }
+    .status{
+      padding:12px;
+      background:#fafafa;
+      border-radius:6px;
+      border:1px solid #eee;
+      font-size:14px;
+      min-height:48px;
+      display:flex;
+      align-items:center;
+      gap:8px;
+    }
+    .controls{
+      display:flex;
+      gap:8px;
+      flex-wrap:wrap;
+    }
+    button{
+      cursor:pointer;
+      border: none;
+      padding:8px 12px;
+      border-radius:6px;
+      background:#2b7cff;
+      color:white;
+      font-weight:600;
+      box-shadow: 0 3px 8px rgba(43,124,255,0.18);
+    }
+    button.secondary{
+      background:#6c757d;
+      box-shadow: none;
+    }
+    label{font-size:13px; display:flex; gap:8px; align-items:center;}
+    select,input[type="number"]{padding:6px;border-radius:6px;border:1px solid #ddd;}
+    .message{
+      padding:10px;
+      border-radius:6px;
+      background:linear-gradient(180deg,#fff7e6,#fff2dc);
+      border:1px solid #ffdca8;
+    }
+    @media(max-width:800px){
+      .container{flex-direction:column; align-items:center;}
+      .panel{width:100%;}
+    }
+  </style>
+</head>
+<body>
+  <div class="container" role="main">
+    <div class="board-wrap" aria-label="五子棋棋盘">
+      <canvas id="board" width="700" height="700" role="img" aria-label="五子棋棋盘"></canvas>
+    </div>
+
+    <div class="panel" aria-live="polite">
+      <h2>五子棋（本地双人）</h2>
+
+      <div class="status" id="status">
+        <div id="turnIndicator">黑方先手</div>
+      </div>
+
+      <div class="controls">
+        <label>棋盘大小：
+          <select id="sizeSelect" aria-label="棋盘大小">
+            <option value="15">15 × 15（默认）</option>
+            <option value="13">13 × 13</option>
+            <option value="19">19 × 19</option>
+          </select>
+        </label>
+
+        <label>格子像素：
+          <input id="pixelInput" type="number" min="20" max="80" value="40" aria-label="格子像素" />
+        </label>
+
+        <button id="restartBtn">重新开始</button>
+        <button id="undoBtn" class="secondary">悔一步</button>
+      </div>
+
+      <div class="message" id="message" style="display:none;"></div>
+
+      <div style="font-size:13px;color:#555;">
+        使用方法：点击/触控棋盘下子。黑白轮流下，连成五子（或超过五子）即获得胜利。支持悔一步与重新开始。
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // 五子棋单文件实现（本地双人）
+    const canvas = document.getElementById('board');
+    const ctx = canvas.getContext('2d');
+    const statusEl = document.getElementById('turnIndicator');
+    const msgEl = document.getElementById('message');
+    const restartBtn = document.getElementById('restartBtn');
+    const undoBtn = document.getElementById('undoBtn');
+    const sizeSelect = document.getElementById('sizeSelect');
+    const pixelInput = document.getElementById('pixelInput');
+
+    let N = parseInt(sizeSelect.value); // 棋盘交点数量（N x N）
+    let cellPixel = parseInt(pixelInput.value); // 网格间距（像素）
+    let padding = 20; // 画布内边距
+    let stoneRadius = 14;
+    let boardSizePx = (N - 1) * cellPixel + padding * 2;
+    canvas.width = canvas.height = boardSizePx;
+
+    let board; // 二维数组：0 空 1 黑 2 白
+    let turn = 1; // 1 黑, 2 白
+    let gameOver = false;
+    let moves = []; // 用于悔棋记录 [{r,c,color}]
+    let devicePixelRatio = window.devicePixelRatio || 1;
+
+    function initBoard(){
+      N = parseInt(sizeSelect.value);
+      cellPixel = parseInt(pixelInput.value);
+      padding = Math.max(12, Math.round(cellPixel * 0.5));
+      boardSizePx = (N - 1) * cellPixel + padding * 2;
+      canvas.width = canvas.height = boardSizePx * devicePixelRatio;
+      canvas.style.width = canvas.style.height = boardSizePx + 'px';
+      ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);
+
+      stoneRadius = Math.max(8, Math.floor(cellPixel * 0.36));
+      board = Array.from({length:N}, ()=>Array(N).fill(0));
+      turn = 1;
+      gameOver = false;
+      moves = [];
+      drawBoard();
+      updateStatus();
+      hideMessage();
+    }
+
+    function drawBoard(){
+      // 背景
+      ctx.fillStyle = '#f0d9a8';
+      ctx.fillRect(0,0,boardSizePx,boardSizePx);
+
+      // 网格
+      ctx.strokeStyle = '#333';
+      ctx.lineWidth = 1;
+      for(let i=0;i<N;i++){
+        const x = padding + i * cellPixel;
+        ctx.beginPath();
+        ctx.moveTo(x + 0.5, padding + 0.5);
+        ctx.lineTo(x + 0.5, padding + (N-1) * cellPixel + 0.5);
+        ctx.stroke();
+
+        const y = padding + i * cellPixel;
+        ctx.beginPath();
+        ctx.moveTo(padding + 0.5, y + 0.5);
+        ctx.lineTo(padding + (N-1) * cellPixel + 0.5, y + 0.5);
+        ctx.stroke();
+      }
+
+      // 星位（常见于15/19）
+      const starPoints = getStarPoints();
+      ctx.fillStyle = '#333';
+      for(const p of starPoints){
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(3, Math.floor(cellPixel*0.12)), 0, Math.PI*2);
+        ctx.fill();
+      }
+
+      // 已有棋子
+      for(let r=0;r<N;r++){
+        for(let c=0;c<N;c++){
+          if(board[r][c] !== 0) drawStone(r,c, board[r][c]);
+        }
+      }
+    }
+
+    function getStarPoints(){
+      // 返回星位坐标（像素），仅在较常用尺寸显示
+      const pts = [];
+      if(N === 15){
+        const coords = [3,7,11];
+        coords.forEach(i=>coords.forEach(j=>{
+          pts.push({x:padding + i*cellPixel, y:padding + j*cellPixel});
+        }));
+      } else if(N === 19){
+        const coords = [3,9,15];
+        coords.forEach(i=>coords.forEach(j=>{
+          pts.push({x:padding + i*cellPixel, y:padding + j*cellPixel});
+        }));
+      }
+      return pts;
+    }
+
+    function drawStone(r,c,color){
+      const x = padding + c * cellPixel;
+      const y = padding + r * cellPixel;
+      ctx.beginPath();
+      ctx.arc(x, y, stoneRadius, 0, Math.PI*2);
+      const grad = ctx.createRadialGradient(x - stoneRadius*0.35, y - stoneRadius*0.35, stoneRadius*0.2, x, y, stoneRadius);
+      if(color === 1){
+        // 黑子
+        grad.addColorStop(0, '#666');
+        grad.addColorStop(1, '#000');
+      } else {
+        // 白子
+        grad.addColorStop(0, '#fff');
+        grad.addColorStop(1, '#dfe6ea');
+      }
+      ctx.fillStyle = grad;
+      ctx.fill();
+      // 石子边缘
+      ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    function coordFromEvent(e){
+      const rect = canvas.getBoundingClientRect();
+      const clientX = (e.touches ? e.touches[0].clientX : e.clientX);
+      const clientY = (e.touches ? e.touches[0].clientY : e.clientY);
+      const x = clientX - rect.left;
+      const y = clientY - rect.top;
+      let c = Math.round((x - padding)/cellPixel);
+      let r = Math.round((y - padding)/cellPixel);
+      // 限制到0..N-1
+      r = Math.max(0, Math.min(N-1, r));
+      c = Math.max(0, Math.min(N-1, c));
+      return {r,c};
+    }
+
+    function placeStone(r,c){
+      if(gameOver) return;
+      if(board[r][c] !== 0) return;
+      board[r][c] = turn;
+      moves.push({r,c,color:turn});
+      drawBoard();
+      if(checkWin(r,c,turn)){
+        gameOver = true;
+        showMessage((turn === 1 ? '黑方' : '白方') + ' 胜利！');
+        statusEl.textContent = (turn === 1 ? '黑方胜利' : '白方胜利');
+      } else {
+        turn = 3 - turn; // 切换 1<->2
+        updateStatus();
+      }
+    }
+
+    function updateStatus(){
+      if(gameOver) return;
+      statusEl.textContent = (turn === 1 ? '黑方回合（先手）' : '白方回合');
+    }
+
+    function showMessage(text){
+      msgEl.style.display = 'block';
+      msgEl.textContent = text;
+    }
+    function hideMessage(){ msgEl.style.display='none'; msgEl.textContent=''; }
+
+    function restart(){
+      initBoard();
+    }
+
+    function undo(){
+      if(moves.length === 0 || gameOver) return;
+      const last = moves.pop();
+      board[last.r][last.c] = 0;
+      turn = last.color; // 退回到上一步棋手
+      gameOver = false;
+      drawBoard();
+      updateStatus();
+      hideMessage();
+    }
+
+    // 胜利检测：从 (r,c) 出发在四个方向统计连子数
+    const dirs = [
+      {dr:0, dc:1}, // 横
+      {dr:1, dc:0}, // 纵
+      {dr:1, dc:1}, // 右下斜
+      {dr:1, dc:-1} // 左下斜
+    ];
+    function checkWin(r,c,color){
+      const needed = 5;
+      for(const d of dirs){
+        let cnt = 1;
+        // 向一侧
+        let rr = r + d.dr, cc = c + d.dc;
+        while(inBoard(rr,cc) && board[rr][cc] === color){
+          cnt++; rr += d.dr; cc += d.dc;
+        }
+        // 向另一侧
+        rr = r - d.dr; cc = c - d.dc;
+        while(inBoard(rr,cc) && board[rr][cc] === color){
+          cnt++; rr -= d.dr; cc -= d.dc;
+        }
+        if(cnt >= needed) return true;
+      }
+      return false;
+    }
+    function inBoard(r,c){ return r>=0 && r<N && c>=0 && c<N; }
+
+    // 事件处理
+    canvas.addEventListener('click', function(e){
+      const {r,c} = coordFromEvent(e);
+      placeStone(r,c);
+    });
+    // 支持触控
+    canvas.addEventListener('touchstart', function(e){
+      e.preventDefault();
+      const {r,c} = coordFromEvent(e);
+      placeStone(r,c);
+    }, {passive:false});
+
+    restartBtn.addEventListener('click', restart);
+    undoBtn.addEventListener('click', undo);
+
+    sizeSelect.addEventListener('change', initBoard);
+    pixelInput.addEventListener('change', function(){
+      let v = parseInt(pixelInput.value);
+      if(isNaN(v) || v < 20) v = 20;
+      if(v > 80) v = 80;
+      pixelInput.value = v;
+      initBoard();
+    });
+
+    // 初始化
+    initBoard();
+
+    // 键盘快捷：U 撤回, R 重新开始
+    window.addEventListener('keydown', (e)=>{
+      if(e.key === 'u' || e.key === 'U') undo();
+      if(e.key === 'r' || e.key === 'R') restart();
+    });
+
+    // 处理窗口缩放 / DPR 变化
+    window.addEventListener('resize', ()=>{
+      // 仅需重新设置样式宽高以保持尺寸，canvas已使用 CSS 宽高
+      // 但在某些高 DPI 环境需同步 devicePixelRatio
+      const newDPR = window.devicePixelRatio || 1;
+      if(newDPR !== devicePixelRatio){
+        devicePixelRatio = newDPR;
+        initBoard();
+      }
+    });
+  </script>
+</body>
+</html>
